@@ -1,0 +1,12 @@
+apiVersion: 1
+
+providers:
+  - name: 'BME Exporter Dashboards'
+    orgId: 1
+    folder: 'BME Exporter'
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /etc/grafana/provisioning/dashboards
+      foldersFromFilesStructure: true
