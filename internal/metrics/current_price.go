@@ -19,11 +19,12 @@ type CurrentPriceMetric struct {
 	txCountCounter   *prometheus.CounterVec
 	lastUpdateGauge  *prometheus.GaugeVec
 	logger           *slog.Logger
+	chainID          string
 	mu               sync.RWMutex
 	latestPrices     map[string]float64
 }
 
-func NewCurrentPriceMetric(logger *slog.Logger) *CurrentPriceMetric {
+func NewCurrentPriceMetric(logger *slog.Logger, chainID string) *CurrentPriceMetric {
 	priceGauge := prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Namespace: "akash",
@@ -31,7 +32,7 @@ func NewCurrentPriceMetric(logger *slog.Logger) *CurrentPriceMetric {
 			Name:      "price_value",
 			Help:      "Current price value from oracle price feed transactions",
 		},
-		[]string{"denom", "source"},
+		[]string{"chain_id", "denom", "source"},
 	)
 
 	blockHeightGauge := prometheus.NewGaugeVec(
@@ -41,7 +42,7 @@ func NewCurrentPriceMetric(logger *slog.Logger) *CurrentPriceMetric {
 			Name:      "price_block_height",
 			Help:      "Block height of the latest price feed transaction",
 		},
-		[]string{"denom", "source"},
+		[]string{"chain_id", "denom", "source"},
 	)
 
 	txCountCounter := prometheus.NewCounterVec(
@@ -51,7 +52,7 @@ func NewCurrentPriceMetric(logger *slog.Logger) *CurrentPriceMetric {
 			Name:      "price_feed_transactions_total",
 			Help:      "Total number of price feed transactions processed",
 		},
-		[]string{"denom", "source"},
+		[]string{"chain_id", "denom", "source"},
 	)
 
 	lastUpdateGauge := prometheus.NewGaugeVec(
@@ -61,7 +62,7 @@ func NewCurrentPriceMetric(logger *slog.Logger) *CurrentPriceMetric {
 			Name:      "price_last_update_timestamp",
 			Help:      "Unix timestamp of the last price update",
 		},
-		[]string{"denom", "source"},
+		[]string{"chain_id", "denom", "source"},
 	)
 
 	return &CurrentPriceMetric{
@@ -70,6 +71,7 @@ func NewCurrentPriceMetric(logger *slog.Logger) *CurrentPriceMetric {
 		txCountCounter:   txCountCounter,
 		lastUpdateGauge:  lastUpdateGauge,
 		logger:           logger,
+		chainID:          chainID,
 		latestPrices:     make(map[string]float64),
 	}
 }
@@ -97,8 +99,9 @@ func (m *CurrentPriceMetric) Process(ctx context.Context, tx processor.OracleTx,
 	}
 
 	labels := prometheus.Labels{
-		"denom":  tx.Denom,
-		"source": tx.Source,
+		"chain_id": m.chainID,
+		"denom":    tx.Denom,
+		"source":   tx.Source,
 	}
 
 	m.priceGauge.With(labels).Set(priceFloat)

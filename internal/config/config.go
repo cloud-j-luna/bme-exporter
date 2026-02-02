@@ -10,6 +10,7 @@ import (
 type Config struct {
 	ChainID            string `mapstructure:"chain_id"`
 	RPCEndpoint        string `mapstructure:"rpc_endpoint"`
+	RESTEndpoint       string `mapstructure:"rest_endpoint"`
 	WebSocketEndpoint  string `mapstructure:"websocket_endpoint"`
 	PrometheusAddress  string `mapstructure:"prometheus_address"`
 	StartHeight        int64  `mapstructure:"start_height"`
@@ -23,6 +24,7 @@ func DefaultConfig() *Config {
 	return &Config{
 		ChainID:            "testnet-oracle",
 		RPCEndpoint:        "https://testnetoraclerpc.akashnet.net:443",
+		RESTEndpoint:       "https://testnetoraclerest.akashnet.net:443",
 		WebSocketEndpoint:  "wss://testnetoraclerpc.akashnet.net/websocket",
 		PrometheusAddress:  ":9090",
 		StartHeight:        0,

@@ -38,6 +38,7 @@ for the Burn-Mint Equilibrium (BME) mechanism.`,
 	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.bme-exporter/config.yaml)")
 	rootCmd.PersistentFlags().String("chain-id", "testnet-oracle", "Chain ID of the Akash network")
 	rootCmd.PersistentFlags().String("rpc-endpoint", "https://testnetoraclerpc.akashnet.net:443", "RPC endpoint URL")
+	rootCmd.PersistentFlags().String("rest-endpoint", "https://testnetoraclerest.akashnet.net:443", "REST endpoint URL for BME queries")
 	rootCmd.PersistentFlags().String("websocket-endpoint", "wss://testnetoraclerpc.akashnet.net/websocket", "WebSocket endpoint URL")
 	rootCmd.PersistentFlags().String("prometheus-address", ":9090", "Address to expose Prometheus metrics")
 	rootCmd.PersistentFlags().Int64("start-height", 0, "Starting block height (0 for latest)")
@@ -46,6 +47,7 @@ for the Burn-Mint Equilibrium (BME) mechanism.`,
 
 	viper.BindPFlag("chain_id", rootCmd.PersistentFlags().Lookup("chain-id"))
 	viper.BindPFlag("rpc_endpoint", rootCmd.PersistentFlags().Lookup("rpc-endpoint"))
+	viper.BindPFlag("rest_endpoint", rootCmd.PersistentFlags().Lookup("rest-endpoint"))
 	viper.BindPFlag("websocket_endpoint", rootCmd.PersistentFlags().Lookup("websocket-endpoint"))
 	viper.BindPFlag("prometheus_address", rootCmd.PersistentFlags().Lookup("prometheus-address"))
 	viper.BindPFlag("start_height", rootCmd.PersistentFlags().Lookup("start-height"))
@@ -74,6 +76,7 @@ func run(cmd *cobra.Command, args []string) error {
 	logger.Info("starting BME exporter",
 		"chain_id", cfg.ChainID,
 		"rpc_endpoint", cfg.RPCEndpoint,
+		"rest_endpoint", cfg.RESTEndpoint,
 		"prometheus_address", cfg.PrometheusAddress,
 	)
 
@@ -85,9 +88,19 @@ func run(cmd *cobra.Command, args []string) error {
 
 	promExporter := exporter.NewPrometheusExporter(cfg, logger)
 
-	currentPriceMetric := metrics.NewCurrentPriceMetric(logger)
+	currentPriceMetric := metrics.NewCurrentPriceMetric(logger, cfg.ChainID)
 	if err := currentPriceMetric.Register(promExporter.Registry()); err != nil {
 		return fmt.Errorf("failed to register current price metric: %w", err)
+	}
+
+	bmeSupplyMetric := metrics.NewBMESupplyMetric(logger, cfg.ChainID, cfg.RPCEndpoint, cfg.InsecureSkipVerify)
+	if err := bmeSupplyMetric.Register(promExporter.Registry()); err != nil {
+		return fmt.Errorf("failed to register BME supply metric: %w", err)
+	}
+
+	supplyMetric := metrics.NewSupplyMetric(logger, cfg.ChainID, cfg.RPCEndpoint, []string{"uakt", "uact"})
+	if err := supplyMetric.Register(promExporter.Registry()); err != nil {
+		return fmt.Errorf("failed to register supply metric: %w", err)
 	}
 
 	metricRegistry := metrics.NewRegistry()
@@ -106,6 +119,15 @@ func run(cmd *cobra.Command, args []string) error {
 
 	chainClient.RegisterBlockHandler(func(ctx context.Context, block *types.Block, blockResults *ctypes.ResultBlockResults) error {
 		promExporter.RecordBlock(block.Height, block.Time)
+
+		if err := bmeSupplyMetric.Collect(ctx); err != nil {
+			logger.Warn("failed to collect BME supply metrics", "error", err)
+		}
+
+		if err := supplyMetric.Collect(ctx); err != nil {
+			logger.Warn("failed to collect supply metrics", "error", err)
+		}
+
 		return oracleFilter.HandleBlock(ctx, block, blockResults)
 	})
 

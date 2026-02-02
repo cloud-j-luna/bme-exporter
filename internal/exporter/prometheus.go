@@ -19,39 +19,39 @@ type PrometheusExporter struct {
 	server   *http.Server
 	logger   *slog.Logger
 
-	blocksProcessed prometheus.Counter
-	lastBlockHeight prometheus.Gauge
-	lastBlockTime   prometheus.Gauge
-	uptime          prometheus.Gauge
+	blocksProcessed *prometheus.CounterVec
+	lastBlockHeight *prometheus.GaugeVec
+	lastBlockTime   *prometheus.GaugeVec
+	uptime          *prometheus.GaugeVec
 	startTime       time.Time
 }
 
 func NewPrometheusExporter(cfg *config.Config, logger *slog.Logger) *PrometheusExporter {
 	registry := prometheus.NewRegistry()
 
-	blocksProcessed := prometheus.NewCounter(prometheus.CounterOpts{
+	blocksProcessed := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "bme_exporter",
 		Name:      "blocks_processed_total",
 		Help:      "Total number of blocks processed by the exporter",
-	})
+	}, []string{"chain_id"})
 
-	lastBlockHeight := prometheus.NewGauge(prometheus.GaugeOpts{
+	lastBlockHeight := prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: "bme_exporter",
 		Name:      "last_block_height",
 		Help:      "Height of the last processed block",
-	})
+	}, []string{"chain_id"})
 
-	lastBlockTime := prometheus.NewGauge(prometheus.GaugeOpts{
+	lastBlockTime := prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: "bme_exporter",
 		Name:      "last_block_timestamp",
 		Help:      "Unix timestamp of the last processed block",
-	})
+	}, []string{"chain_id"})
 
-	uptime := prometheus.NewGauge(prometheus.GaugeOpts{
+	uptime := prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: "bme_exporter",
 		Name:      "uptime_seconds",
 		Help:      "Uptime of the exporter in seconds",
-	})
+	}, []string{"chain_id"})
 
 	registry.MustRegister(blocksProcessed)
 	registry.MustRegister(lastBlockHeight)
@@ -128,20 +128,23 @@ func (e *PrometheusExporter) updateUptime(ctx context.Context) {
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
 
+	labels := prometheus.Labels{"chain_id": e.cfg.ChainID}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			e.uptime.Set(time.Since(e.startTime).Seconds())
+			e.uptime.With(labels).Set(time.Since(e.startTime).Seconds())
 		}
 	}
 }
 
 func (e *PrometheusExporter) RecordBlock(height int64, blockTime time.Time) {
-	e.blocksProcessed.Inc()
-	e.lastBlockHeight.Set(float64(height))
-	e.lastBlockTime.Set(float64(blockTime.Unix()))
+	labels := prometheus.Labels{"chain_id": e.cfg.ChainID}
+	e.blocksProcessed.With(labels).Inc()
+	e.lastBlockHeight.With(labels).Set(float64(height))
+	e.lastBlockTime.With(labels).Set(float64(blockTime.Unix()))
 }
 
 func (e *PrometheusExporter) Stop() error {
