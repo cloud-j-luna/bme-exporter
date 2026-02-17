@@ -36,10 +36,10 @@ for the Burn-Mint Equilibrium (BME) mechanism.`,
 	}
 
 	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.bme-exporter/config.yaml)")
-	rootCmd.PersistentFlags().String("chain-id", "testnet-oracle", "Chain ID of the Akash network")
-	rootCmd.PersistentFlags().String("rpc-endpoint", "https://testnetoraclerpc.akashnet.net:443", "RPC endpoint URL")
-	rootCmd.PersistentFlags().String("rest-endpoint", "https://testnetoraclerest.akashnet.net:443", "REST endpoint URL for BME queries")
-	rootCmd.PersistentFlags().String("websocket-endpoint", "wss://testnetoraclerpc.akashnet.net/websocket", "WebSocket endpoint URL")
+	rootCmd.PersistentFlags().String("chain-id", "testnet-8", "Chain ID of the Akash network")
+	rootCmd.PersistentFlags().String("rpc-endpoint", "https://testnetrpc.akashnet.net:443", "RPC endpoint URL")
+	rootCmd.PersistentFlags().String("rest-endpoint", "https://testnetapi.akashnet.net", "REST endpoint URL for BME queries")
+	rootCmd.PersistentFlags().String("websocket-endpoint", "wss://testnetrpc.akashnet.net/websocket", "WebSocket endpoint URL")
 	rootCmd.PersistentFlags().String("prometheus-address", ":9090", "Address to expose Prometheus metrics")
 	rootCmd.PersistentFlags().Int64("start-height", 0, "Starting block height (0 for latest)")
 	rootCmd.PersistentFlags().String("log-level", "info", "Log level (debug, info, warn, error)")
@@ -103,6 +103,11 @@ func run(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to register supply metric: %w", err)
 	}
 
+	blockMetrics := metrics.NewBlockMetrics(logger, cfg.ChainID, cfg.RPCEndpoint)
+	if err := blockMetrics.Register(promExporter.Registry()); err != nil {
+		return fmt.Errorf("failed to register block metrics: %w", err)
+	}
+
 	metricRegistry := metrics.NewRegistry()
 	metricRegistry.Register(currentPriceMetric)
 
@@ -119,6 +124,14 @@ func run(cmd *cobra.Command, args []string) error {
 
 	chainClient.RegisterBlockHandler(func(ctx context.Context, block *types.Block, blockResults *ctypes.ResultBlockResults) error {
 		promExporter.RecordBlock(block.Height, block.Time)
+
+		// Record block metrics (size, tx count, tx types)
+		blockMetrics.RecordBlock(block, blockResults)
+
+		// Collect mempool metrics
+		if err := blockMetrics.CollectMempool(ctx); err != nil {
+			logger.Warn("failed to collect mempool metrics", "error", err)
+		}
 
 		if err := bmeSupplyMetric.Collect(ctx); err != nil {
 			logger.Warn("failed to collect BME supply metrics", "error", err)

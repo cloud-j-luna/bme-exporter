@@ -22,10 +22,10 @@ type Config struct {
 
 func DefaultConfig() *Config {
 	return &Config{
-		ChainID:            "testnet-oracle",
-		RPCEndpoint:        "https://testnetoraclerpc.akashnet.net:443",
-		RESTEndpoint:       "https://testnetoraclerest.akashnet.net:443",
-		WebSocketEndpoint:  "wss://testnetoraclerpc.akashnet.net/websocket",
+		ChainID:            "testnet-8",
+		RPCEndpoint:        "https://testnetrpc.akashnet.net:443",
+		RESTEndpoint:       "https://testnetapi.akashnet.net",
+		WebSocketEndpoint:  "wss://testnetrpc.akashnet.net/websocket",
 		PrometheusAddress:  ":9090",
 		StartHeight:        0,
 		ReconnectInterval:  5,
