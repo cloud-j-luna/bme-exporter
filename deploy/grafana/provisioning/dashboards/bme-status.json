@@ -18,7 +18,7 @@
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 0,
-  "id": 2,
+  "id": 3,
   "links": [],
   "panels": [
     {
@@ -91,7 +91,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "akash_supply_total{denom=\"akt\"} / 1000000",
+          "expr": "akash_supply_total{denom=\"uakt\"} / 1000000",
           "legendFormat": "AKT",
           "range": true,
           "refId": "A"
