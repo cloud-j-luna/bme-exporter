@@ -123,3 +123,56 @@ groups:
           description: "No price updates received from {{ $labels.source }} for {{ $labels.denom }} in over 5 minutes."
         labels:
           severity: warning
+
+  - orgId: 1
+    name: Circuit Breaker Alerts
+    folder: BME Exporter
+    interval: 1m
+    rules:
+      - uid: circuit-breaker-not-healthy
+        title: Circuit Breaker Not Healthy
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: akash_bme_status
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: A
+          - refId: B
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              expression: A
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1
+                    type: ne
+              expression: B
+              refId: C
+              type: threshold
+        noDataState: Alerting
+        execErrState: Alerting
+        for: 1m
+        annotations:
+          summary: BME Circuit Breaker is not healthy
+          description: "The BME circuit breaker on {{ $labels.chain_id }} has entered an unhealthy state. Status: {{ $values.B.Value }} (0=unspecified, 2=warning, 3=halt_cr, 4=halt_oracle)"
+        labels:
+          severity: critical
