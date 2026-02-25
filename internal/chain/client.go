@@ -19,20 +19,83 @@ import (
 
 type BlockHandler func(ctx context.Context, block *types.Block, blockResults *ctypes.ResultBlockResults) error
 
+// HealthChecker provides an interface for checking connection health.
+type HealthChecker interface {
+	IsHealthy() bool
+}
+
+// DefaultMaxConsecutiveFailures is the default number of consecutive failures before considering unhealthy.
+const DefaultMaxConsecutiveFailures = 5
+
 type Client struct {
 	cfg           *config.Config
 	rpcClient     *http.HTTP
 	blockHandlers []BlockHandler
 	mu            sync.RWMutex
 	logger        *slog.Logger
+
+	// Health tracking
+	consecutiveFailures    int
+	maxConsecutiveFailures int
+	healthy                bool
+	healthMu               sync.RWMutex
 }
 
 func NewClient(cfg *config.Config, logger *slog.Logger) (*Client, error) {
+	maxFailures := cfg.MaxConsecutiveFailures
+	if maxFailures <= 0 {
+		maxFailures = DefaultMaxConsecutiveFailures
+	}
 	return &Client{
-		cfg:           cfg,
-		blockHandlers: make([]BlockHandler, 0),
-		logger:        logger,
+		cfg:                    cfg,
+		blockHandlers:          make([]BlockHandler, 0),
+		logger:                 logger,
+		maxConsecutiveFailures: maxFailures,
+		healthy:                false,
 	}, nil
+}
+
+// IsHealthy returns true if the client has a healthy connection to the node.
+func (c *Client) IsHealthy() bool {
+	c.healthMu.RLock()
+	defer c.healthMu.RUnlock()
+	return c.healthy
+}
+
+// setHealthy updates the health status of the client.
+func (c *Client) setHealthy(healthy bool) {
+	c.healthMu.Lock()
+	defer c.healthMu.Unlock()
+	if c.healthy != healthy {
+		c.logger.Info("connection health status changed", "healthy", healthy)
+	}
+	c.healthy = healthy
+}
+
+// recordSuccess resets the consecutive failure counter and marks the client as healthy.
+func (c *Client) recordSuccess() {
+	c.healthMu.Lock()
+	defer c.healthMu.Unlock()
+	c.consecutiveFailures = 0
+	if !c.healthy {
+		c.logger.Info("connection health status changed", "healthy", true)
+	}
+	c.healthy = true
+}
+
+// recordFailure increments the consecutive failure counter and returns true if the threshold is exceeded.
+func (c *Client) recordFailure() bool {
+	c.healthMu.Lock()
+	defer c.healthMu.Unlock()
+	c.consecutiveFailures++
+	if c.consecutiveFailures >= c.maxConsecutiveFailures {
+		if c.healthy {
+			c.logger.Error("connection health status changed", "healthy", false, "consecutive_failures", c.consecutiveFailures)
+		}
+		c.healthy = false
+		return true
+	}
+	return false
 }
 
 func (c *Client) RegisterBlockHandler(handler BlockHandler) {
@@ -133,6 +196,9 @@ func (c *Client) pollBlocks(ctx context.Context) error {
 	currentHeight := status.SyncInfo.LatestBlockHeight
 	c.logger.Info("starting from height", "height", currentHeight)
 
+	// Mark as healthy since we successfully got the initial status
+	c.recordSuccess()
+
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
 
@@ -146,8 +212,14 @@ func (c *Client) pollBlocks(ctx context.Context) error {
 			latestHeight, err := c.GetLatestBlockHeight(ctx)
 			if err != nil {
 				c.logger.Warn("failed to get latest height", "error", err)
+				if c.recordFailure() {
+					return fmt.Errorf("connection unhealthy: %d consecutive failures exceeded threshold: %w", c.maxConsecutiveFailures, err)
+				}
 				continue
 			}
+
+			// Successfully got latest height, record success
+			c.recordSuccess()
 
 			for currentHeight < latestHeight {
 				currentHeight++
@@ -155,15 +227,22 @@ func (c *Client) pollBlocks(ctx context.Context) error {
 				block, err := c.GetBlock(ctx, currentHeight)
 				if err != nil {
 					c.logger.Error("failed to get block", "height", currentHeight, "error", err)
+					if c.recordFailure() {
+						return fmt.Errorf("connection unhealthy: %d consecutive failures exceeded threshold: %w", c.maxConsecutiveFailures, err)
+					}
 					currentHeight--
 					break
 				}
+
+				// Successfully got block, record success
+				c.recordSuccess()
 
 				if err := c.processBlock(ctx, block); err != nil {
 					c.logger.Error("failed to process block",
 						"height", block.Height,
 						"error", err,
 					)
+					// Processing errors are not connection failures, don't track them
 				}
 			}
 		}

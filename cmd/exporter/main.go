@@ -44,6 +44,7 @@ for the Burn-Mint Equilibrium (BME) mechanism.`,
 	rootCmd.PersistentFlags().Int64("start-height", 0, "Starting block height (0 for latest)")
 	rootCmd.PersistentFlags().String("log-level", "info", "Log level (debug, info, warn, error)")
 	rootCmd.PersistentFlags().Bool("insecure-skip-verify", false, "Skip TLS certificate verification (for testing only)")
+	rootCmd.PersistentFlags().Int("max-consecutive-failures", 5, "Maximum consecutive connection failures before shutting down")
 
 	viper.BindPFlag("chain_id", rootCmd.PersistentFlags().Lookup("chain-id"))
 	viper.BindPFlag("rpc_endpoint", rootCmd.PersistentFlags().Lookup("rpc-endpoint"))
@@ -53,6 +54,7 @@ for the Burn-Mint Equilibrium (BME) mechanism.`,
 	viper.BindPFlag("start_height", rootCmd.PersistentFlags().Lookup("start-height"))
 	viper.BindPFlag("log_level", rootCmd.PersistentFlags().Lookup("log-level"))
 	viper.BindPFlag("insecure_skip_verify", rootCmd.PersistentFlags().Lookup("insecure-skip-verify"))
+	viper.BindPFlag("max_consecutive_failures", rootCmd.PersistentFlags().Lookup("max-consecutive-failures"))
 
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -121,6 +123,9 @@ func run(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("failed to create chain client: %w", err)
 	}
+
+	// Connect the chain client's health status to the prometheus exporter's health probes
+	promExporter.SetHealthChecker(chainClient)
 
 	chainClient.RegisterBlockHandler(func(ctx context.Context, block *types.Block, blockResults *ctypes.ResultBlockResults) error {
 		promExporter.RecordBlock(block.Height, block.Time)

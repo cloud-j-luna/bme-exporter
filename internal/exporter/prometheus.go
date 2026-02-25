@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -12,6 +13,11 @@ import (
 
 	"github.com/cloud-j-luna/bme-exporter/internal/config"
 )
+
+// HealthChecker provides an interface for checking connection health.
+type HealthChecker interface {
+	IsHealthy() bool
+}
 
 type PrometheusExporter struct {
 	cfg      *config.Config
@@ -24,6 +30,10 @@ type PrometheusExporter struct {
 	lastBlockTime   *prometheus.GaugeVec
 	uptime          *prometheus.GaugeVec
 	startTime       time.Time
+
+	// Health checking
+	healthChecker   HealthChecker
+	healthCheckerMu sync.RWMutex
 }
 
 func NewPrometheusExporter(cfg *config.Config, logger *slog.Logger) *PrometheusExporter {
@@ -76,6 +86,24 @@ func (e *PrometheusExporter) Registry() *prometheus.Registry {
 	return e.registry
 }
 
+// SetHealthChecker sets the health checker to use for readiness and liveness probes.
+func (e *PrometheusExporter) SetHealthChecker(hc HealthChecker) {
+	e.healthCheckerMu.Lock()
+	defer e.healthCheckerMu.Unlock()
+	e.healthChecker = hc
+}
+
+// isHealthy checks if the health checker reports healthy status.
+// Returns true if no health checker is set (backwards compatibility).
+func (e *PrometheusExporter) isHealthy() bool {
+	e.healthCheckerMu.RLock()
+	defer e.healthCheckerMu.RUnlock()
+	if e.healthChecker == nil {
+		return true
+	}
+	return e.healthChecker.IsHealthy()
+}
+
 func (e *PrometheusExporter) Start(ctx context.Context) error {
 	mux := http.NewServeMux()
 
@@ -86,14 +114,24 @@ func (e *PrometheusExporter) Start(ctx context.Context) error {
 		},
 	))
 
+	// Liveness probe - checks if the service is running
+	// Returns 200 if the service is alive (even if connection is unhealthy)
+	// This allows Kubernetes to know the process is running
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprintln(w, "OK")
 	})
 
+	// Readiness probe - checks if the service is ready to accept traffic
+	// Returns 503 if the connection to the node is unhealthy
 	mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		fmt.Fprintln(w, "Ready")
+		if e.isHealthy() {
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprintln(w, "Ready")
+		} else {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprintln(w, "Not Ready: connection to node is unhealthy")
+		}
 	})
 
 	e.server = &http.Server{

@@ -7,6 +7,6 @@ contactPoints:
       - uid: webhook-alerts-receiver
         type: webhook
         settings:
-          url: http://automations.joaoluna.com:5678/webhook/generic-alert
+          url: http://placeholder/alerts
           httpMethod: POST
         disableResolveMessage: false
