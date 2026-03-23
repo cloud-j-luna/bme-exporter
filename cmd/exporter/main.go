@@ -100,7 +100,7 @@ func run(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to register BME supply metric: %w", err)
 	}
 
-	supplyMetric := metrics.NewSupplyMetric(logger, cfg.ChainID, cfg.RPCEndpoint, []string{"uakt", "uact"})
+	supplyMetric := metrics.NewSupplyMetric(logger, cfg.ChainID, cfg.RESTEndpoint, []string{"uakt", "uact"})
 	if err := supplyMetric.Register(promExporter.Registry()); err != nil {
 		return fmt.Errorf("failed to register supply metric: %w", err)
 	}
