@@ -2,35 +2,35 @@ package metrics
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"net/url"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
-	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 )
 
 // SupplyMetric exposes total token supply from the bank module
 type SupplyMetric struct {
 	totalSupplyGauge *prometheus.GaugeVec
 
-	httpClient  *http.Client
-	rpcEndpoint string
-	chainID     string
-	logger      *slog.Logger
+	httpClient   *http.Client
+	restEndpoint string
+	chainID      string
+	logger       *slog.Logger
 
-	// Denominations to track
 	denoms []string
 }
 
 // NewSupplyMetric creates a new supply metric tracker
-func NewSupplyMetric(logger *slog.Logger, chainID, rpcEndpoint string, denoms []string) *SupplyMetric {
+func NewSupplyMetric(logger *slog.Logger, chainID, restEndpoint string, denoms []string) *SupplyMetric {
 	totalSupplyGauge := prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Namespace: "akash",
@@ -41,7 +41,6 @@ func NewSupplyMetric(logger *slog.Logger, chainID, rpcEndpoint string, denoms []
 	)
 
 	if len(denoms) == 0 {
-		// Default to tracking AKT and ACT
 		denoms = []string{"uakt", "uact"}
 	}
 
@@ -50,10 +49,10 @@ func NewSupplyMetric(logger *slog.Logger, chainID, rpcEndpoint string, denoms []
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 		},
-		rpcEndpoint: rpcEndpoint,
-		chainID:     chainID,
-		logger:      logger,
-		denoms:      denoms,
+		restEndpoint: restEndpoint,
+		chainID:      chainID,
+		logger:       logger,
+		denoms:       denoms,
 	}
 }
 
@@ -70,14 +69,12 @@ func (m *SupplyMetric) Register(reg prometheus.Registerer) error {
 }
 
 func (m *SupplyMetric) Collect(ctx context.Context) error {
-	// Query total supply (returns all denoms)
 	supplies, err := m.queryTotalSupply(ctx)
 	if err != nil {
 		m.logger.Warn("failed to query total supply", "error", err)
 		return err
 	}
 
-	// Filter and set metrics for tracked denoms
 	denomSet := make(map[string]bool)
 	for _, d := range m.denoms {
 		denomSet[d] = true
@@ -103,68 +100,97 @@ func (m *SupplyMetric) Collect(ctx context.Context) error {
 }
 
 func (m *SupplyMetric) queryTotalSupply(ctx context.Context) (sdk.Coins, error) {
-	// Query TotalSupply with empty request
-	data, err := m.queryABCI(ctx, "/cosmos.bank.v1beta1.Query/TotalSupply", nil)
+	data, err := m.queryREST(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	// Unmarshal the response
-	var resp banktypes.QueryTotalSupplyResponse
-	if err := resp.Unmarshal(data); err != nil {
+	var resp struct {
+		Supply []struct {
+			Denom  string `json:"denom"`
+			Amount string `json:"amount"`
+		} `json:"supply"`
+	}
+
+	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
 	}
 
-	return resp.Supply, nil
+	var coins sdk.Coins
+	for _, c := range resp.Supply {
+		amount, ok := new(big.Int).SetString(c.Amount, 10)
+		if !ok {
+			continue
+		}
+		coins = append(coins, sdk.NewCoin(c.Denom, math.NewIntFromBigInt(amount)))
+	}
+
+	return coins, nil
 }
 
-func (m *SupplyMetric) queryABCI(ctx context.Context, path string, data []byte) ([]byte, error) {
-	queryPath := url.QueryEscape(fmt.Sprintf(`"%s"`, path))
-
-	var queryURL string
-	if len(data) == 0 {
-		queryURL = fmt.Sprintf("%s/abci_query?path=%s&data=\"\"", m.rpcEndpoint, queryPath)
-	} else {
-		dataHex := fmt.Sprintf(`"%X"`, data)
-		queryURL = fmt.Sprintf("%s/abci_query?path=%s&data=%s", m.rpcEndpoint, queryPath, url.QueryEscape(dataHex))
+func (m *SupplyMetric) queryREST(ctx context.Context) ([]byte, error) {
+	var allCoins []struct {
+		Denom  string `json:"denom"`
+		Amount string `json:"amount"`
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, queryURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+	nextKey := ""
+	for {
+		queryURL := fmt.Sprintf("%s/cosmos/bank/v1beta1/supply", m.restEndpoint)
+		if nextKey != "" {
+			queryURL += "?pagination.key=" + url.QueryEscape(nextKey)
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, queryURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create request: %w", err)
+		}
+
+		resp, err := m.httpClient.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("failed to query total supply: %w", err)
+		}
+
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("failed to read response: %w", err)
+		}
+
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("query returned status %d: %s", resp.StatusCode, string(body))
+		}
+
+		var result struct {
+			Supply []struct {
+				Denom  string `json:"denom"`
+				Amount string `json:"amount"`
+			} `json:"supply"`
+			Pagination struct {
+				NextKey string `json:"next_key"`
+			} `json:"pagination"`
+		}
+
+		if err := json.Unmarshal(body, &result); err != nil {
+			return nil, fmt.Errorf("failed to unmarshal response: %w", err)
+		}
+
+		allCoins = append(allCoins, result.Supply...)
+
+		nextKey = result.Pagination.NextKey
+		if nextKey == "" {
+			break
+		}
 	}
 
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query %s: %w", path, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("query %s returned status %d", path, resp.StatusCode)
-	}
-
-	var abciResp struct {
-		Result struct {
-			Response struct {
-				Code  int    `json:"code"`
-				Value string `json:"value"`
-				Log   string `json:"log"`
-			} `json:"response"`
-		} `json:"result"`
+	response := struct {
+		Supply []struct {
+			Denom  string `json:"denom"`
+			Amount string `json:"amount"`
+		} `json:"supply"`
+	}{
+		Supply: allCoins,
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&abciResp); err != nil {
-		return nil, fmt.Errorf("failed to decode ABCI response: %w", err)
-	}
-
-	if abciResp.Result.Response.Code != 0 {
-		return nil, fmt.Errorf("ABCI query failed with code %d: %s", abciResp.Result.Response.Code, abciResp.Result.Response.Log)
-	}
-
-	if abciResp.Result.Response.Value == "" {
-		return nil, fmt.Errorf("empty response from query")
-	}
-
-	return base64.StdEncoding.DecodeString(abciResp.Result.Response.Value)
+	return json.Marshal(response)
 }
