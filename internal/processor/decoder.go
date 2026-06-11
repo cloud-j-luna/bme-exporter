@@ -17,6 +17,8 @@ import (
 	"github.com/cosmos/cosmos-sdk/types/tx"
 
 	"cosmossdk.io/math"
+	oraclev1 "pkg.akt.dev/go/node/oracle/v1"
+	oraclev2 "pkg.akt.dev/go/node/oracle/v2"
 )
 
 const (
@@ -50,6 +52,10 @@ type TxProcessor struct {
 
 func NewTxProcessor(logger *slog.Logger) (*TxProcessor, error) {
 	interfaceRegistry := codectypes.NewInterfaceRegistry()
+
+	// Register oracle interfaces so tx body parsing works
+	oraclev1.RegisterInterfaces(interfaceRegistry)
+	oraclev2.RegisterInterfaces(interfaceRegistry)
 
 	cdc := codec.NewProtoCodec(interfaceRegistry)
 
@@ -140,7 +146,16 @@ func (p *TxProcessor) extractFromEvents(events []abci.Event, txHash string, bloc
 
 		oracleTx := p.parseOracleEvent(event, txHash, block, txIndex)
 		if oracleTx != nil {
+			p.logger.Debug("parsed oracle event successfully",
+				"price", oracleTx.Price.String(),
+				"denom", oracleTx.Denom,
+				"source", oracleTx.Source,
+			)
 			oracleTxs = append(oracleTxs, *oracleTx)
+		} else {
+			p.logger.Debug("failed to parse oracle event into OracleTx",
+				"type", event.Type,
+			)
 		}
 	}
 
@@ -148,10 +163,9 @@ func (p *TxProcessor) extractFromEvents(events []abci.Event, txHash string, bloc
 }
 
 func (p *TxProcessor) isOracleEvent(eventType string) bool {
-	eventLower := strings.ToLower(eventType)
-	return strings.Contains(eventLower, "oracle") ||
-		strings.Contains(eventLower, "price") ||
-		strings.Contains(eventLower, "submit_price") ||
+	return strings.Contains(strings.ToLower(eventType), "oracle") ||
+		strings.Contains(strings.ToLower(eventType), "price") ||
+		strings.Contains(strings.ToLower(eventType), "submit_price") ||
 		eventType == EventTypeSetPrice ||
 		strings.HasPrefix(eventType, "akash.oracle")
 }
@@ -172,6 +186,7 @@ func (p *TxProcessor) parseOracleEvent(event abci.Event, txHash string, block *t
 
 		switch key {
 		case "data":
+			// v1 format: nested JSON object with price and timestamp
 			var priceData priceDataJSON
 			if err := json.Unmarshal([]byte(value), &priceData); err == nil {
 				price, err := math.LegacyNewDecFromStr(priceData.Price)
@@ -195,8 +210,19 @@ func (p *TxProcessor) parseOracleEvent(event abci.Event, txHash string, block *t
 			source := strings.Trim(value, "\"")
 			oracleTx.Source = source
 
+		case "timestamp":
+			// v2 format: quoted RFC3339 string
+			tsStr := strings.Trim(value, "\"")
+			if ts, err := time.Parse(time.RFC3339Nano, tsStr); err == nil {
+				oracleTx.Timestamp = ts
+			} else if ts, err := time.Parse(time.RFC3339, tsStr); err == nil {
+				oracleTx.Timestamp = ts
+			}
+
 		case "price", "price_value", "value":
-			price, err := math.LegacyNewDecFromStr(value)
+			// v2 format: price is a quoted string like "0.610223540000000000"
+			priceStr := strings.Trim(value, "\"")
+			price, err := math.LegacyNewDecFromStr(priceStr)
 			if err == nil && oracleTx.Price.IsNil() {
 				oracleTx.Price = price
 			}
@@ -273,6 +299,38 @@ func (p *TxProcessor) parseOracleMessage(msgAny *codectypes.Any, txHash string, 
 		Denom:       "akt",
 		Source:      "unknown",
 		Price:       math.LegacyZeroDec(),
+	}
+
+	// Handle v2 messages
+	if strings.Contains(msgAny.TypeUrl, "akash.oracle.v2.MsgAddPriceEntry") {
+		var msg oraclev2.MsgAddPriceEntry
+		if err := p.codec.Unmarshal(msgAny.Value, &msg); err == nil {
+			oracleTx.Source = msg.Signer
+			oracleTx.Price = msg.Price
+			oracleTx.Timestamp = msg.Timestamp
+			if msg.ID.Denom != "" {
+				oracleTx.Denom = msg.ID.Denom
+			}
+		} else {
+			p.logger.Debug("failed to unmarshal v2 oracle message", "error", err)
+		}
+		return oracleTx, nil
+	}
+
+	// Handle v1 messages
+	if strings.Contains(msgAny.TypeUrl, "akash.oracle.v1.MsgAddPriceEntry") {
+		var msg oraclev1.MsgAddPriceEntry
+		if err := p.codec.Unmarshal(msgAny.Value, &msg); err == nil {
+			oracleTx.Source = msg.Signer
+			oracleTx.Price = msg.Price.Price
+			oracleTx.Timestamp = msg.Price.Timestamp
+			if msg.ID.Denom != "" {
+				oracleTx.Denom = msg.ID.Denom
+			}
+		} else {
+			p.logger.Debug("failed to unmarshal v1 oracle message", "error", err)
+		}
+		return oracleTx, nil
 	}
 
 	p.logger.Debug("parsed oracle message from tx body",

@@ -194,6 +194,10 @@ func (c *Client) pollBlocks(ctx context.Context) error {
 	}
 
 	currentHeight := status.SyncInfo.LatestBlockHeight
+	if c.cfg.StartHeight > 0 {
+		currentHeight = c.cfg.StartHeight - 1
+		c.logger.Info("using configured start height", "start_height", c.cfg.StartHeight, "latest_height", status.SyncInfo.LatestBlockHeight)
+	}
 	c.logger.Info("starting from height", "height", currentHeight)
 
 	// Mark as healthy since we successfully got the initial status
